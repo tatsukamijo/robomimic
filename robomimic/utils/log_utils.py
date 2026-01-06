@@ -41,11 +41,12 @@ class DataLogger(object):
     """
     Logging class to log metrics to tensorboard and/or retrieve running statistics about logged data.
     """
-    def __init__(self, log_dir, config, log_tb=True, log_wandb=False):
+    def __init__(self, log_dir, config, log_tb=True, log_wandb=False, resume=False):
         """
         Args:
             log_dir (str): base path to store logs
             log_tb (bool): whether to use tensorboard logging
+            resume (bool): whether to resume an existing wandb run
         """
         self._tb_logger = None
         self._wandb_logger = None
@@ -58,7 +59,7 @@ class DataLogger(object):
         if log_wandb:
             import wandb
             import robomimic.macros as Macros
-            
+
             # set up wandb api key if specified in macros
             if Macros.WANDB_API_KEY is not None:
                 os.environ["WANDB_API_KEY"] = Macros.WANDB_API_KEY
@@ -66,7 +67,15 @@ class DataLogger(object):
             assert Macros.WANDB_ENTITY is not None, "WANDB_ENTITY macro is set to None." \
                     "\nSet this macro in {base_path}/macros_private.py" \
                     "\nIf this file does not exist, first run python {base_path}/scripts/setup_macros.py".format(base_path=robomimic.__path__[0])
-            
+
+            # Check for existing wandb run ID to resume
+            wandb_id_file = os.path.join(log_dir, 'wandb_run_id.txt')
+            wandb_run_id = None
+            if resume and os.path.exists(wandb_id_file):
+                with open(wandb_id_file, 'r') as f:
+                    wandb_run_id = f.read().strip()
+                print(f"Resuming wandb run: {wandb_run_id}")
+
             # attempt to set up wandb 10 times. If unsuccessful after these trials, don't use wandb
             num_attempts = 10
             for attempt in range(num_attempts):
@@ -80,7 +89,13 @@ class DataLogger(object):
                         name=config.experiment.name,
                         dir=log_dir,
                         mode=("offline" if attempt == num_attempts - 1 else "online"),
+                        id=wandb_run_id,
+                        resume="allow" if wandb_run_id else None,
                     )
+
+                    # Save wandb run ID for future resume
+                    with open(wandb_id_file, 'w') as f:
+                        f.write(wandb.run.id)
 
                     # set up info for identifying experiment
                     wandb_config = {k: v for (k, v) in config.meta.items() if k not in ["hp_keys", "hp_values"]}
