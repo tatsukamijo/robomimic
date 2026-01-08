@@ -269,6 +269,10 @@ class DiffusionPolicyUNet(PolicyAlgo):
         action_queue = deque(maxlen=Ta)
         self.obs_queue = obs_queue
         self.action_queue = action_queue
+
+        # Reset diffusion inference tracking
+        self.diffusion_query_count = 0
+        self.diffusion_inference_times = []
     
     def get_action(self, obs_dict, goal_dict=None):
         """
@@ -281,22 +285,30 @@ class DiffusionPolicyUNet(PolicyAlgo):
         Returns:
             action (torch.Tensor): action tensor [1, Da]
         """
+        import time
+
         # obs_dict: key: [1,D]
         To = self.algo_config.horizon.observation_horizon
         Ta = self.algo_config.horizon.action_horizon
-        
+
         if len(self.action_queue) == 0:
             # no actions left, run inference
             # [1,T,Da]
+            t_start = time.perf_counter()
             action_sequence = self._get_action_trajectory(obs_dict=obs_dict)
-            
+            t_end = time.perf_counter()
+
+            # Track diffusion inference
+            self.diffusion_query_count += 1
+            self.diffusion_inference_times.append(t_end - t_start)
+
             # put actions into the queue
             self.action_queue.extend(action_sequence[0])
-        
+
         # has action, execute from left to right
         # [Da]
         action = self.action_queue.popleft()
-        
+
         # [1,Da]
         action = action.unsqueeze(0)
         return action
