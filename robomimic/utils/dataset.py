@@ -40,6 +40,7 @@ class SequenceDataset(torch.utils.data.Dataset):
         load_next_obs=True,
         lang=None,
         demo_limit=None,
+        fac_horizon=0,
     ):
         """
         Dataset class for fetching sequences of experience.
@@ -138,6 +139,9 @@ class SequenceDataset(torch.utils.data.Dataset):
         self.pad_seq_length = pad_seq_length
         self.pad_frame_stack = pad_frame_stack
         self.get_pad_mask = get_pad_mask
+
+        # FAC (Future Action Conditioning): horizon for previous actions
+        self.fac_horizon = fac_horizon
 
         self.load_demo_info(filter_by_attribute=self.filter_by_attribute, demo_limit=demo_limit)
 
@@ -530,6 +534,33 @@ class SequenceDataset(torch.utils.data.Dataset):
         if self._lang_emb is not None:
             T = meta["actions"].shape[0]
             meta["obs"][LangUtils.LANG_EMB_OBS_KEY] = np.tile(self._lang_emb, (T, 1))
+
+        # FAC (Future Action Conditioning): get previous H_f actions for conditioning
+        if self.fac_horizon > 0:
+            H_f = self.fac_horizon
+            # Get all actions for this demo
+            all_actions = self.get_dataset_for_ep(demo_id, "actions")
+            # We need actions from [index_in_demo - H_f, index_in_demo)
+            prev_start = max(0, index_in_demo - H_f)
+            prev_end = index_in_demo
+
+            if prev_end > prev_start:
+                prev_actions = np.array(all_actions[prev_start:prev_end]).astype('float32')
+            else:
+                # At the very beginning, no previous actions
+                prev_actions = np.array([]).reshape(0, all_actions.shape[1]).astype('float32')
+
+            # Zero padding if not enough previous actions
+            pad_len = H_f - prev_actions.shape[0]
+            if pad_len > 0:
+                pad = np.zeros((pad_len, prev_actions.shape[1] if prev_actions.shape[0] > 0 else all_actions.shape[1]), dtype=np.float32)
+                if prev_actions.shape[0] > 0:
+                    prev_actions = np.concatenate([pad, prev_actions], axis=0)
+                else:
+                    prev_actions = pad
+
+            # Only use first 7 dims (exclude speed_label)
+            meta["prev_actions"] = prev_actions[:, :7]
 
         return meta
 
