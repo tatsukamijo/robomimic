@@ -77,3 +77,9 @@ class DiffusionPolicyConfig(BaseConfig):
         self.algo.ddim.set_alpha_to_one = True
         self.algo.ddim.steps_offset = 0
         self.algo.ddim.prediction_type = 'epsilon'
+
+        ## FAC (Future Action Conditioning) for CFG-style guidance
+        self.algo.fac.enabled = False           # Enable FAC for smoother chunk transitions
+        self.algo.fac.horizon = 4               # H_f: number of previous actions for conditioning
+        self.algo.fac.p_cond = 0.3              # Probability of conditioning (1-p_cond = dropout)
+        self.algo.fac.cfg_weight = 1.0          # w: CFG guidance weight at inference
