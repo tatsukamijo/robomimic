@@ -50,6 +50,11 @@ def algo_config_to_class(algo_config):
 
 
 class DiffusionPolicyUNet(PolicyAlgo):
+    @property
+    def _fac_enabled(self):
+        """Check if FAC is enabled (safely handles legacy configs without fac section)."""
+        return 'fac' in self.algo_config and self.algo_config.fac.enabled
+
     def _create_networks(self):
         """
         Creates networks and places them into @self.nets.
@@ -72,7 +77,7 @@ class DiffusionPolicyUNet(PolicyAlgo):
         obs_cond_dim = obs_dim * self.algo_config.horizon.observation_horizon
 
         # FAC (Future Action Conditioning): extend global_cond_dim
-        if self.algo_config.fac.enabled:
+        if self._fac_enabled:
             H_f = self.algo_config.fac.horizon
             # 7dim action only (exclude speed_label)
             action_cond_dim = 7 * H_f
@@ -212,7 +217,7 @@ class DiffusionPolicyUNet(PolicyAlgo):
             obs_cond = obs_features.flatten(start_dim=1)
 
             # FAC (Future Action Conditioning): build global_cond with action conditioning
-            if self.algo_config.fac.enabled:
+            if self._fac_enabled:
                 prev_actions = batch["prev_actions"]  # [B, H_f, 7]
                 action_cond = prev_actions.flatten(start_dim=1)  # [B, H_f * 7]
 
@@ -393,7 +398,7 @@ class DiffusionPolicyUNet(PolicyAlgo):
         self.noise_scheduler.set_timesteps(num_inference_timesteps)
 
         # FAC (Future Action Conditioning): CFG inference
-        if self.algo_config.fac.enabled:
+        if self._fac_enabled:
             H_f = self.algo_config.fac.horizon
 
             if self.prev_action_tail is None:
