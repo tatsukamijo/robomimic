@@ -305,6 +305,9 @@ class DiffusionPolicyUNet(PolicyAlgo):
         # Reset diffusion inference tracking
         self.diffusion_query_count = 0
         self.diffusion_inference_times = []
+
+        # FAC (Future Action Conditioning): reset state for new episode
+        self.prev_action_tail = None  # [H_f, 7] for next chunk conditioning
     
     def get_action(self, obs_dict, goal_dict=None):
         """
@@ -357,12 +360,12 @@ class DiffusionPolicyUNet(PolicyAlgo):
             num_inference_timesteps = self.algo_config.ddim.num_inference_timesteps
         else:
             raise ValueError
-        
+
         # select network
         nets = self.nets
         if self.ema is not None:
             nets = self.ema.averaged_model
-        
+
         # encode obs
         inputs = {
             "obs": obs_dict,
@@ -385,31 +388,75 @@ class DiffusionPolicyUNet(PolicyAlgo):
         # initialize action from Guassian noise
         noisy_action = torch.randn(
             (B, Tp, action_dim), device=self.device)
-        naction = noisy_action
-        
+
         # init scheduler
         self.noise_scheduler.set_timesteps(num_inference_timesteps)
 
-        for k in self.noise_scheduler.timesteps:
-            # predict noise
-            noise_pred = nets["policy"]["noise_pred_net"](
-                sample=naction, 
-                timestep=k,
-                global_cond=obs_cond
-            )
+        # FAC (Future Action Conditioning): CFG inference
+        if self.algo_config.fac.enabled:
+            H_f = self.algo_config.fac.horizon
 
-            # inverse diffusion step (remove noise)
-            naction = self.noise_scheduler.step(
-                model_output=noise_pred,
-                timestep=k,
-                sample=naction
-            ).prev_sample
+            if self.prev_action_tail is None:
+                # First chunk: unconditional only (cfg_weight=0)
+                action_cond = torch.zeros(B, self.action_cond_dim, device=self.device)
+                cfg_weight = 0.0
+            else:
+                # Subsequent chunks: use prev_action_tail for conditioning
+                action_cond = self.prev_action_tail.flatten().unsqueeze(0)  # [1, H_f*7]
+                cfg_weight = getattr(self, '_cfg_weight_override', self.algo_config.fac.cfg_weight)
+
+            # Build global_cond for unconditional and conditional
+            global_cond_uncond = torch.cat([obs_cond, torch.zeros_like(action_cond)], dim=-1)
+            global_cond_cond = torch.cat([obs_cond, action_cond], dim=-1)
+
+            if cfg_weight == 0.0:
+                # Unconditional only
+                naction = self._denoise_loop(nets, noisy_action, global_cond_uncond)
+            else:
+                # CFG: run denoising twice and combine
+                naction_uncond = self._denoise_loop(nets, noisy_action.clone(), global_cond_uncond)
+                naction_cond = self._denoise_loop(nets, noisy_action.clone(), global_cond_cond)
+                # CFG formula: a_guided = a_uncond + w * (a_cond - a_uncond)
+                naction = naction_uncond + cfg_weight * (naction_cond - naction_uncond)
+
+            # Save prev_action_tail for next chunk (last H_f actions, first 7 dims only)
+            self.prev_action_tail = naction[0, -H_f:, :7].detach()
+        else:
+            # Non-FAC: original inference
+            naction = self._denoise_loop(nets, noisy_action, obs_cond)
 
         # process action using Ta
         start = To - 1
         end = start + Ta
         action = naction[:,start:end]
         return action
+
+    def _denoise_loop(self, nets, noisy_action, global_cond):
+        """Run the denoising loop for diffusion inference."""
+        naction = noisy_action
+        for k in self.noise_scheduler.timesteps:
+            # predict noise
+            noise_pred = nets["policy"]["noise_pred_net"](
+                sample=naction,
+                timestep=k,
+                global_cond=global_cond
+            )
+            # inverse diffusion step (remove noise)
+            naction = self.noise_scheduler.step(
+                model_output=noise_pred,
+                timestep=k,
+                sample=naction
+            ).prev_sample
+        return naction
+
+    def set_cfg_weight(self, weight):
+        """Override CFG weight for inference (used by EAG)."""
+        self._cfg_weight_override = weight
+
+    def clear_cfg_weight_override(self):
+        """Clear CFG weight override."""
+        if hasattr(self, '_cfg_weight_override'):
+            delattr(self, '_cfg_weight_override')
 
     def serialize(self):
         """
