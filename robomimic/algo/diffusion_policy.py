@@ -69,11 +69,23 @@ class DiffusionPolicyUNet(PolicyAlgo):
         obs_encoder = replace_bn_with_gn(obs_encoder)
         
         obs_dim = obs_encoder.output_shape()[0]
+        obs_cond_dim = obs_dim * self.algo_config.horizon.observation_horizon
+
+        # FAC (Future Action Conditioning): extend global_cond_dim
+        if self.algo_config.fac.enabled:
+            H_f = self.algo_config.fac.horizon
+            # 7dim action only (exclude speed_label)
+            action_cond_dim = 7 * H_f
+            global_cond_dim = obs_cond_dim + action_cond_dim
+            self.action_cond_dim = action_cond_dim
+        else:
+            global_cond_dim = obs_cond_dim
+            self.action_cond_dim = 0
 
         # create network object
         noise_pred_net = DPNets.ConditionalUnet1D(
             input_dim=self.ac_dim,
-            global_cond_dim=obs_dim*self.algo_config.horizon.observation_horizon
+            global_cond_dim=global_cond_dim
         )
 
         # the final arch has 2 parts
