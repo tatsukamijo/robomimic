@@ -153,7 +153,11 @@ class DiffusionPolicyUNet(PolicyAlgo):
         input_batch["obs"] = {k: batch["obs"][k][:, :To, :] for k in batch["obs"]}
         input_batch["goal_obs"] = batch.get("goal_obs", None) # goals may not be present
         input_batch["actions"] = batch["actions"][:, :Tp, :]
-        
+
+        # FAC (Future Action Conditioning): include prev_actions if available
+        if "prev_actions" in batch:
+            input_batch["prev_actions"] = batch["prev_actions"]
+
         # check if actions are normalized to [-1,1]
         if not self.action_check_done:
             actions = input_batch["actions"]
@@ -162,7 +166,7 @@ class DiffusionPolicyUNet(PolicyAlgo):
             if not all_in_range:
                 raise ValueError("'actions' must be in range [-1,1] for Diffusion Policy! Check if hdf5_normalize_action is enabled.")
             self.action_check_done = True
-        
+
         return TensorUtils.to_device(TensorUtils.to_float(input_batch), self.device)
         
     def train_on_batch(self, batch, epoch, validate=False):
@@ -206,7 +210,23 @@ class DiffusionPolicyUNet(PolicyAlgo):
             assert obs_features.ndim == 3  # [B, T, D]
 
             obs_cond = obs_features.flatten(start_dim=1)
-            
+
+            # FAC (Future Action Conditioning): build global_cond with action conditioning
+            if self.algo_config.fac.enabled:
+                prev_actions = batch["prev_actions"]  # [B, H_f, 7]
+                action_cond = prev_actions.flatten(start_dim=1)  # [B, H_f * 7]
+
+                # Dropout with probability (1 - p_cond)
+                # When dropout, action_cond becomes zeros (unconditional)
+                p_cond = self.algo_config.fac.p_cond
+                dropout_mask = (torch.rand(B, 1, device=self.device) < p_cond).float()
+                action_cond = action_cond * dropout_mask  # dropout → zeros
+
+                # Concatenate obs_cond and action_cond
+                global_cond = torch.cat([obs_cond, action_cond], dim=-1)
+            else:
+                global_cond = obs_cond
+
             # sample noise to add to actions
             noise = torch.randn(actions.shape, device=self.device)
             
@@ -223,7 +243,7 @@ class DiffusionPolicyUNet(PolicyAlgo):
             
             # predict the noise residual
             noise_pred = self.nets["policy"]["noise_pred_net"](
-                noisy_actions, timesteps, global_cond=obs_cond)
+                noisy_actions, timesteps, global_cond=global_cond)
             
             # L2 loss
             loss = F.mse_loss(noise_pred, noise)
